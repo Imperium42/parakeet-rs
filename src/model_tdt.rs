@@ -109,6 +109,24 @@ impl ParakeetTDTModel {
         joint_config: ExecutionConfig,
         vocab_size: usize,
     ) -> Result<Self> {
+        Self::from_pretrained_with_decoder_joint(
+            model_dir,
+            None,
+            exec_config,
+            joint_config,
+            vocab_size,
+        )
+    }
+
+    /// Like [`Self::from_pretrained_with_configs`], with the decoder/joint file named by the
+    /// caller. `None` searches `model_dir`, where the fp32 export wins over the int8 one.
+    pub fn from_pretrained_with_decoder_joint<P: AsRef<Path>>(
+        model_dir: P,
+        decoder_joint_path: Option<&Path>,
+        exec_config: ExecutionConfig,
+        joint_config: ExecutionConfig,
+        vocab_size: usize,
+    ) -> Result<Self> {
         let model_dir = model_dir.as_ref();
 
         if vocab_size == 0 {
@@ -117,7 +135,10 @@ impl ParakeetTDTModel {
         let encoder_int8 = !exec_config.execution_provider.is_burn();
         let joint_int8 = !joint_config.execution_provider.is_burn();
         let encoder_path = Self::find_encoder(model_dir, encoder_int8)?;
-        let decoder_joint_path = Self::find_decoder_joint(model_dir, joint_int8)?;
+        let decoder_joint_path = match decoder_joint_path {
+            Some(path) => path.to_path_buf(),
+            None => Self::find_decoder_joint(model_dir, joint_int8)?,
+        };
 
         let config = TDTModelConfig::new(vocab_size);
 

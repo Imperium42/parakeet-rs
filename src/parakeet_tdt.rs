@@ -58,6 +58,25 @@ impl ParakeetTDT {
         config: Option<ExecutionConfig>,
         joint_config: Option<ExecutionConfig>,
     ) -> Result<Self> {
+        Self::from_pretrained_with_decoder_joint(path, None, config, joint_config)
+    }
+
+    /// Like [`Self::from_pretrained_with_joint_config`], with the decoder/joint file named by
+    /// the caller instead of searched for in `path`.
+    ///
+    /// The search prefers the fp32 export when both are present. The joint runs once per token
+    /// and reads all of its weights each time, so on CPU the int8 export (a quarter of the size)
+    /// can be several times faster per token than the fp32 one; this picks it explicitly.
+    ///
+    /// # Arguments
+    /// * `path` - Directory containing the encoder and vocab.txt
+    /// * `decoder_joint` - The decoder/joint ONNX file to load, or `None` to search `path`
+    pub fn from_pretrained_with_decoder_joint<P: AsRef<Path>>(
+        path: P,
+        decoder_joint: Option<&Path>,
+        config: Option<ExecutionConfig>,
+        joint_config: Option<ExecutionConfig>,
+    ) -> Result<Self> {
         let path = path.as_ref();
 
         if !path.is_dir() {
@@ -105,8 +124,9 @@ impl ParakeetTDT {
         let vocab = Vocabulary::from_file(&vocab_path)?;
         let vocab_size = vocab.size();
 
-        let model = ParakeetTDTModel::from_pretrained_with_configs(
+        let model = ParakeetTDTModel::from_pretrained_with_decoder_joint(
             path,
+            decoder_joint,
             exec_config,
             joint_exec_config,
             vocab_size,
