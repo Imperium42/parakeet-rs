@@ -136,6 +136,19 @@ impl ParakeetTDT {
     pub fn set_speaker_targets(&mut self, targets: Option<(Vec<f32>, Vec<f32>)>) {
         self.model.set_speaker_targets(targets);
     }
+
+    /// Zero-pad the encoder features of every transcription to `frames` (samples / hop length:
+    /// 100 per second of audio), so the encoder always sees one input shape. `None` (the
+    /// default) pads nothing. Audio longer than `frames` is not padded or cut.
+    ///
+    /// For DirectML, where only the first input shape a session sees runs fast: every other
+    /// length costs about 200 ms more per call (RTX 5080, TDT 0.6B v3). Pad to the longest clip
+    /// you transcribe and run one inference at that shape right after loading. The features are
+    /// padded, not the audio, and the encoder gets the real length, so the text is unchanged.
+    /// ONNX Runtime providers only; on CPU it makes short clips slower.
+    pub fn set_pad_frames(&mut self, frames: Option<usize>) {
+        self.model.set_pad_frames(frames);
+    }
 }
 
 impl Transcriber for ParakeetTDT {

@@ -27,6 +27,7 @@ pub struct ParakeetTDTModel {
     decoder_joint: DecoderJoint,
     config: TDTModelConfig,
     speaker_targets: Option<(Vec<f32>, Vec<f32>)>,
+    pad_frames: Option<usize>,
 }
 
 /// The encoder graph, on whichever backend its execution configuration selects.
@@ -128,12 +129,17 @@ impl ParakeetTDTModel {
             decoder_joint,
             config,
             speaker_targets: None,
+            pad_frames: None,
         })
     }
 
     /// Multitalker TDT only: (speaker, everyone else) activity, one value per 80 ms.
     pub fn set_speaker_targets(&mut self, targets: Option<(Vec<f32>, Vec<f32>)>) {
         self.speaker_targets = targets;
+    }
+
+    pub fn set_pad_frames(&mut self, frames: Option<usize>) {
+        self.pad_frames = frames;
     }
     //file names simply from: https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/main
     /// `int8`: whether int8 exports may be picked (burn runs fp32 exports only).
@@ -216,6 +222,8 @@ impl ParakeetTDTModel {
         match &mut self.encoder {
             #[cfg(feature = "ort")]
             Encoder::Ort(session) => {
+                // `length` stays the real frame count, so the encoder masks the padding.
+                let input = pad_time_axis(input, self.pad_frames);
                 let input_length = Array1::from_vec(vec![time_steps as i64]);
 
                 let mut inputs: Vec<(String, ort::session::SessionInputValue)> = vec![
@@ -338,11 +346,11 @@ impl ParakeetTDTModel {
     fn greedy_decode(
         &mut self,
         encoder_out: &Array3<f32>,
-        _encoder_len: i64,
+        encoder_len: i64,
     ) -> Result<(Vec<usize>, Vec<usize>, Vec<usize>)> {
         // encoder_out shape: [batch, encoder_dim, time]
         let encoder_dim = encoder_out.shape()[1];
-        let time_steps = encoder_out.shape()[2];
+        let time_steps = frames_to_decode(encoder_out.shape()[2], encoder_len);
         let vocab_size = self.config.vocab_size;
         let max_tokens_per_step = 10;
         let blank_id = vocab_size - 1;
@@ -415,9 +423,67 @@ fn pick(logits: &[f32], vocab_size: usize) -> (usize, usize) {
     (token_id, duration_step)
 }
 
+/// Zero-pad encoder features `[batch, features, time]` along time to `pad_frames`. Input that
+/// is already that long, or `None`, comes back unchanged.
+#[cfg(feature = "ort")]
+fn pad_time_axis(input: Array3<f32>, pad_frames: Option<usize>) -> Array3<f32> {
+    let (batch_size, feature_size, time_steps) = input.dim();
+    match pad_frames {
+        Some(frames) if frames > time_steps => {
+            let mut padded = Array3::<f32>::zeros((batch_size, feature_size, frames));
+            padded
+                .slice_mut(ndarray::s![.., .., ..time_steps])
+                .assign(&input);
+            padded
+        }
+        _ => input,
+    }
+}
+
+/// How many encoder frames to decode: the encoder's own `encoded_lengths`, never more than it
+/// returned. With padded input the frames past that length are padding, and decoding them could
+/// emit tokens for audio that was never there.
+fn frames_to_decode(encoder_frames: usize, encoder_len: i64) -> usize {
+    encoder_frames.min(usize::try_from(encoder_len).unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pick;
+    use super::{frames_to_decode, pick};
+
+    #[test]
+    fn frames_to_decode_stops_at_the_encoded_length() {
+        // padded input: 500 frames out, 56 of them real
+        assert_eq!(frames_to_decode(500, 56), 56);
+        // unpadded input: the length equals the frame count
+        assert_eq!(frames_to_decode(56, 56), 56);
+        // a length past the output, or a negative one, is never trusted
+        assert_eq!(frames_to_decode(56, 60), 56);
+        assert_eq!(frames_to_decode(56, -1), 0);
+    }
+
+    #[cfg(feature = "ort")]
+    #[test]
+    fn pad_time_axis_zero_pads_the_end_and_keeps_the_features() {
+        use super::pad_time_axis;
+        use ndarray::Array3;
+
+        let input = Array3::from_shape_fn((1, 2, 3), |(_, f, t)| (f * 10 + t + 1) as f32);
+        let padded = pad_time_axis(input.clone(), Some(5));
+        assert_eq!(padded.dim(), (1, 2, 5));
+        assert_eq!(padded.slice(ndarray::s![.., .., ..3]), input);
+        assert!(
+            padded
+                .slice(ndarray::s![.., .., 3..])
+                .iter()
+                .all(|&v| v == 0.0)
+        );
+
+        // no padding asked for, or input already long enough: unchanged
+        assert_eq!(pad_time_axis(input.clone(), None), input);
+        assert_eq!(pad_time_axis(input.clone(), Some(3)), input);
+        assert_eq!(pad_time_axis(input.clone(), Some(2)), input);
+    }
 
     #[test]
     fn pick_splits_token_and_duration_logits() {
